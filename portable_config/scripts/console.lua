@@ -23,16 +23,20 @@ local assdraw = require 'mp.assdraw'
 
 local visible, timer = false, nil
 
--- Палитра Claude. В ASS каналы перевёрнуты: BGR, не RGB.
---  глина #D97757 · графит #1A1915 · плашка #2A2823 · рамка #46433A
---  текст #F5F3EE · вторичный #8F8B82 · тусклый #6B6862
-local ACCENT = "{\\c&H5777D9&}"   -- #D97757, он же «внимание»
-local OK     = "{\\c&HA0BF7F&}"   -- приглушённый шалфей, «в норме»
-local WARN   = "{\\c&H70A8D0&}"   -- тёплая охра, «на грани»
-local FAINT  = "{\\c&H6B686B&}"   -- #6B6862
-local R      = "{\\c&HEEF3F5&}"   -- #F5F3EE основной текст
+-- ВИД: измерительный прибор от того же устройства, что музыкальный экран и
+-- меню. Алюминиевый корпус с шильдиком и лампой, внутри окно чёрного стекла,
+-- цифры светятся как люминесцентный индикатор: зелёный в норме, янтарь на
+-- грани, красный при беде. В ASS каналы перевёрнуты: BGR, не RGB.
+--  свечение #5CFFE6 · норма #3BF08A · янтарь #FFC94D · красный #FF5A3C
+--  тусклый #3F9486 · текст #C8FFEE · стекло #03080A · алюминий #E6E8EA .. #8C9299
+local ACCENT = "{\\c&HE6FF5C&}"   -- #5CFFE6, заголовки
+local OK     = "{\\c&H8AF03B&}"   -- #3BF08A, «в норме»
+local WARN   = "{\\c&H4DC9FF&}"   -- #FFC94D, «на грани»
+local ALERT  = "{\\c&H3C5AFF&}"   -- #FF5A3C, «внимание»
+local FAINT  = "{\\c&H86943F&}"   -- #3F9486
+local R      = "{\\c&HEEFFC8&}"   -- #C8FFEE основной текст
 -- прежние имена, чтобы не переписывать всё тело файла
-local GREEN, YELLOW, RED, GREY, CYAN = OK, WARN, ACCENT, FAINT, ACCENT
+local GREEN, YELLOW, RED, GREY, CYAN = OK, WARN, ALERT, FAINT, ACCENT
 
 local function osd_size()
     local d = mp.get_property_native("osd-dimensions")
@@ -87,22 +91,67 @@ end
 local function build()
     local a = assdraw.ass_new()
 
-    -- Подложка того же тёплого графита, что у меню: цифры читаются на любом
-    -- кадре, и оба оверлея выглядят одним семейством.
+    -- Корпус прибора: алюминий полосами (градиентов в ASS нет), шильдик с
+    -- лампой, окно чёрного стекла. Цифры читаются на любом кадре. Крупнее,
+    -- чем раньше: 15 вместо 12, с дивана на 8K мелкое не разобрать.
     local _, oh = osd_size()
-    local s   = math.max(1, math.min(4, oh / 1080))
-    local fs  = math.floor(12 * s + 0.5)
-    local m   = math.floor(20 * s + 0.5)     -- отступ панели от края
-    local pad = math.floor(18 * s + 0.5)     -- внутренние поля
-    a:new_event()
-    a:append("{\\an7\\pos(0,0)\\bord1\\shad0\\1c&H15191A&\\1a&H2A&\\3c&H3A4346&\\3a&H60&}")
+    local s   = math.max(0.7, math.min(4, oh / 1080))
+    local fs  = math.floor(15 * s + 0.5)
+    local m   = math.floor(20 * s + 0.5)     -- отступ корпуса от края
+    local pad = math.floor(18 * s + 0.5)     -- поля внутри стекла
+    local head = math.floor(46 * s + 0.5)    -- высота шильдика
+    local pw, ph = math.floor(720 * s), math.floor(462 * s)
+    local function shape(color, alpha, x, y, w, h, r, extra)
+        a:new_event()
+        a:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%s&%s}", color, alpha, extra or ""))
+        a:draw_start(); rrect(a, x, y, w, h, r); a:draw_stop()
+    end
+    shape("1C1003", "70", m + 2 * s, m + 10 * s, pw, ph, math.floor(12 * s), string.format("\\blur%d", math.floor(10 * s)))  -- тень
+    local bands = 16
+    for k = 0, bands - 1 do                    -- алюминий: от светлого #E6E8EA к #8C9299
+        local t = (k + 0.5) / bands
+        local c = string.format("%02X%02X%02X", math.floor(0xEA + (0x99 - 0xEA) * t), math.floor(0xE8 + (0x92 - 0xE8) * t),
+            math.floor(0xE6 + (0x8C - 0xE6) * t))
+        local y0 = m + math.floor(ph * k / bands)
+        local y1 = m + math.floor(ph * (k + 1) / bands)
+        a:new_event()
+        a:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\clip(%d,%d,%d,%d)}", c, m, y0, m + pw, y1))
+        a:draw_start(); rrect(a, m, m, pw, ph, math.floor(12 * s)); a:draw_stop()
+    end
+    a:new_event()                              -- шлифовка: редкие волоски поперёк
+    a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&HFFFFFF&\\1a&HD6&}")
     a:draw_start()
-    rrect(a, m, m, math.floor(470 * s), math.floor(395 * s), math.floor(10 * s))
+    local seed = 4099
+    local yy = m + 10 * s
+    while yy < m + ph - 10 * s do
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        local len = pw * (0.2 + (seed % 600) / 1000)
+        local xs = m + 8 * s + ((seed / 13) % 1000) / 1000 * math.max(1, pw - 16 * s - len)
+        a:move_to(xs, yy); a:line_to(xs + len, yy); a:line_to(xs + len, yy + math.max(1, s)); a:line_to(xs, yy + math.max(1, s))
+        yy = yy + (2 + seed % 5) * math.max(1, s)
+    end
     a:draw_stop()
+    -- шильдик: лампа, название, подсказка
+    shape("3C9AFF", "90", m + 14 * s, m + head / 2 - 11 * s, 22 * s, 22 * s, 11 * s, string.format("\\blur%d", math.floor(5 * s)))
+    shape("4DC9FF", "00", m + 19 * s, m + head / 2 - 6 * s, 12 * s, 12 * s, 6 * s)
+    a:new_event()
+    a:append(string.format("{\\an4\\pos(%d,%d)\\fnDays One\\fs%d\\bord0\\shad0\\1c&HFFFFFF&\\1a&H70&}", m + 44 * s, m + head / 2 + s, math.floor(15 * s)))
+    a:append("ИЗМЕРИТЕЛЬ КАДРА   ·   ЭНВИ-001")
+    a:new_event()
+    a:append(string.format("{\\an4\\pos(%d,%d)\\fnDays One\\fs%d\\bord0\\shad0\\1c&H1C1003&\\1a&H10&}", m + 44 * s, m + head / 2, math.floor(15 * s)))
+    a:append("ИЗМЕРИТЕЛЬ КАДРА   ·   ЭНВИ-001")
+    a:new_event()
+    a:append(string.format("{\\an6\\pos(%d,%d)\\fnDays One\\fs%d\\bord0\\shad0\\1c&H1C1003&\\1a&H40&}", m + pw - 16 * s, m + head / 2, math.floor(13 * s)))
+    a:append("F1")
+    -- окно чёрного стекла с кромкой
+    local gx, gy, gw, gh = m + 12 * s, m + head, pw - 24 * s, ph - head - 12 * s
+    shape("1C1003", "40", gx - 2 * s, gy - 2 * s, gw + 4 * s, gh + 4 * s, math.floor(9 * s))
+    shape("0A0803", "08", gx, gy, gw, gh, math.floor(7 * s))
+    shape("FFFFFF", "F6", gx, gy, gw, gh * 0.22, math.floor(7 * s))                      -- блик комнаты на стекле
 
     a:new_event()
-    a:append(string.format("{\\an7\\pos(%d,%d)\\fs%d\\bord0\\shad0\\fnConsolas}",
-        m + pad, m + pad, fs))
+    a:append(string.format("{\\an7\\pos(%d,%d)\\fs%d\\bord0\\shad0\\fnConsolas\\b1}",
+        gx + pad, gy + pad, fs))
 
     local dw, dh   = num("display-width", 0), num("display-height", 0)
     local dfps     = num("display-fps", 0)
@@ -113,7 +162,7 @@ local function build()
     local interp   = mp.get_property_bool("interpolation", false)
     local vsync    = str("video-sync", "?")
 
-    a:append(CYAN .. "КОНСОЛЬ" .. R .. GREY .. "  F1 закрыть" .. R .. "\\N")
+    a:append(CYAN .. "ПАНЕЛЬ И ИСТОЧНИК" .. R .. "\\N")
     a:append(string.format("панель    %dx%d @ %.3f Гц\\N", dw, dh, dfps))
     a:append(string.format("исходник  %dx%d @ %.3f  %s %s  %s\\N",
         sw, sh, cfps, str("video-format", "?"):upper(),

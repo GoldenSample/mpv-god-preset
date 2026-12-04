@@ -12,6 +12,45 @@ Built and battle-tested 2026-07-12 on an RTX 5090 (4K@144 display, later
 60. For reference: a madVR Envy Extreme MK2 ships with an RTX 4080 inside, and
 Envy has no frame interpolation at all.
 
+## The light package: one file, any PC
+
+Not everyone has a 5090. The light package is the same player without the
+neural stack: unpack one file and play. No installer, no registry, no admin.
+
+1. Download `free-envy-setup.exe` (about 41 MB) from the releases page and run
+   it: it unpacks one folder, `Free Envy`, anywhere you like.
+2. Double-click `mpv.exe` in that folder. Drop a film, a song or a folder onto
+   the window, or press `o` to pick a file.
+3. `m` (or a right click) is the menu, `F2` is the sheet with every key.
+
+What is inside: judder-free film cadence, HDR passthrough, NLS, deband and the
+anti-halo tools, and the **music screen**: cover, a real 40-band spectrum
+analyser, level meters, queue, lyrics from `.lrc`, a library that finds the
+music on your disks by itself, ratings, playlists and search. The interface
+speaks Russian or English after Windows.
+
+Different hardware is handled by the player, not by a table of card names:
+
+- picture quality has three steps in the menu (fast, standard, high), and the
+  choice is remembered;
+- the music screen measures how long its own frame takes and, on a card that
+  cannot keep up, falls back to a plain view by itself. The menu brings the
+  full stage back.
+
+Optional: `Setup.cmd` makes shortcuts and can add the player to "Open with"
+for music and video (current user only, Windows defaults are not taken over);
+`Uninstall.cmd` removes exactly that.
+
+Already have mpv? `install.ps1 -Target "D:\Apps\mpv"` puts the light preset
+into it, after copying your `portable_config` aside; `-Restore` puts it back,
+`-Preset full` installs the whole 5090 preset of this repository instead.
+
+Build the package yourself: `python setup/build_bundle.py --mpv <folder with a
+shinchiro mpv build and an embedded Python> --out <folder>` (needs 7-Zip).
+
+Neural upscaling and RIFE interpolation are not in the light package; their
+keys say so. They are the rest of this README.
+
 ## Hotkeys (all modes)
 
 | Key | Mode | What for |
@@ -195,7 +234,9 @@ mpv (vo=gpu-next, d3d11) --vf vapoursynth--> VS R76 (embedded Python 3.14)
    player. The NVIDIA control panel's "Prefer maximum performance" does the
    same thing, but globally and around the clock.
 
-## Install from scratch
+## Install the full neural stack from scratch
+
+For the light package see the top of this page: it needs none of this.
 
 Components (versions of the working build):
 

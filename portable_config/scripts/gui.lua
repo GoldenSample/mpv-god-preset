@@ -1,4 +1,4 @@
--- gui.lua — on-screen menu: every mode as a button, driven by the mouse.
+-- gui.lua — on-screen menu: every mode as a key, driven by the mouse.
 -- Open: right-click the picture, or press m.
 -- Close: right-click, m, Esc, or click outside the panel.
 --
@@ -9,38 +9,83 @@
 -- State is read from the player at draw time rather than cached, so it can
 -- never drift out of sync after a keypress or a profile switch.
 --
--- LOOK: Claude design language — warm graphite panel, clay accent, cream text,
--- rounded plates, generous breathing room. Colors below are written as RGB in
--- the comment and as ASS BGR in the code, because ASS reverses the channels.
+-- LOOK: the front panel of the same device as the music screen. A plate of
+-- brushed aluminium with four screws and a black nameplate, keys milled from
+-- metal, an amber lamp in every key that is on, captions engraved in a wide
+-- grotesque. Fonts: Days One and Play (fonts/). Everything is drawn here with
+-- ASS shapes: there is no gradient in ASS, so the metal is built from bands.
+--
+-- script-opts/gui.conf:  lang=ru   Russian captions
+--                        panel=yes the PANEL group (HDR and display modes; needs the display panel script and its tools)
 
 local mp = require 'mp'
 local assdraw = require 'mp.assdraw'
+local options = require 'mp.options'
+
+local o = { lang = "auto", panel = false }
+options.read_options(o, "gui")
+local okfe, FE = pcall(dofile, mp.command_native({ "expand-path", "~~/lib/fe_common.lua" }))
+if not okfe then FE = nil end
+local RU = (FE and FE.lang(o.lang) or ((o.lang == "ru") and "ru" or "en")) == "ru"
+
+-- ---------- picture quality: three steps, remembered ----------
+-- The steps are profiles of mpv.conf (q-fast, q-standard, q-high). A config
+-- without them (an older or a hand-made one) simply gets no quality buttons.
+local QUALITY = FE and FE.read_state("quality") or nil
+local function has_profile(name)
+    for _, p in ipairs(mp.get_property_native("profile-list") or {}) do
+        if p.name == name then return true end
+    end
+    return false
+end
+local HAS_Q = has_profile("q-fast") and has_profile("q-standard") and has_profile("q-high")
+local function music_on() return mp.get_property_native("user-data/music/on") == true end
+local function quality_apply()
+    -- the music screen runs its own cheap scalers and puts the old ones back
+    -- when it leaves: applying a step under it would be lost, so wait for it
+    if HAS_Q and QUALITY and not music_on() then mp.commandv("apply-profile", "q-" .. QUALITY) end
+end
+local function quality_set(name)
+    QUALITY = name
+    if FE then FE.write_state("quality", name) end
+    quality_apply()
+    local cap = ({ fast = RU and "быстро" or "fast", standard = RU and "стандарт" or "standard", high = RU and "высокое" or "high" })[name]
+    mp.osd_message((RU and "Качество картинки: " or "Picture quality: ") .. cap
+        .. (music_on() and (RU and " (применится к видео)" or " (applies to video)") or ""), 2)
+end
+if HAS_Q then
+    if QUALITY ~= "fast" and QUALITY ~= "standard" and QUALITY ~= "high" then QUALITY = nil end
+    quality_apply()
+    mp.observe_property("user-data/music/on", "native", function(_, v) if v ~= true then quality_apply() end end)
+end
+-- the same from a key or another script:  script-message fe-quality fast|standard|high
+mp.register_script_message("fe-quality", function(name)
+    if HAS_Q and (name == "fast" or name == "standard" or name == "high") then quality_set(name) end
+end)
+-- with nothing remembered yet, the lit button is what the config itself asks for; read once at
+-- start, because the music screen later swaps in its own cheap scalers
+local BOOT_Q = (function()
+    local sc = mp.get_property("scale", "")
+    return (sc == "bilinear") and "fast" or ((sc == "ewa_lanczossharp") and "high" or "standard")
+end)()
+local function quality_is(name) return (QUALITY or BOOT_Q) == name end
 
 local open, hover, timer = false, nil, nil
 
--- ---------- palette (Claude) ----------
---  clay accent     #D97757   panel bg    #1A1915   plate bg   #2A2823
---  plate hover     #3A372F   border      #46433A   text       #F5F3EE
---  text secondary  #8F8B82   text dim    #6B6862
-local C = {
-    accent   = "5777D9",   -- #D97757
-    panel    = "15191A",   -- #1A1915
-    plate    = "23282A",   -- #2A2823
-    hover    = "2F373A",   -- #3A372F
-    border   = "3A4346",   -- #46433A
-    text     = "EEF3F5",   -- #F5F3EE
-    on_text  = "15191A",   -- #1A1915 (on the clay fill)
-    dim      = "828B8F",   -- #8F8B82
-    faint    = "6B686B",   -- #6B6862
+-- ---------- palette ----------
+local P = {
+    chrome = "#E6E8EA", steel = "#8C9299", dark = "#5C6268", ink = "#03101C", white = "#FFFFFF",
+    plate = "#14181C", gold = "#FFC94D", amber = "#FF9A3C", red = "#FF3A24", lamp_off = "#4A3A2A",
 }
+local F_HEAD, F_TEXT = "Days One", "Play"
 
 -- ---------- geometry ----------
 -- Sized for a 1080-tall OSD and scaled to the real one: on 4K and 8K panels
 -- the menu has to stay readable from the couch instead of shrinking into a
 -- postage stamp in the corner.
-local BASE = { pad = 30, bw = 210, bh = 46, gap = 11, cols = 3,
-               title_h = 42, fs = 17, fs_small = 15, fs_grp = 13, fs_key = 12,
-               radius = 8, head = 34 }
+local BASE = { pad = 34, bw = 276, bh = 52, gap = 10, cols = 3,
+               title_h = 40, fs = 20, fs_small = 18, fs_grp = 14, fs_key = 13,
+               radius = 9, head = 66 }
 local G = {}
 for k, v in pairs(BASE) do G[k] = v end
 
@@ -70,83 +115,257 @@ local function deband_level()
 end
 
 -- ---------- button table ----------
--- on() = is it active right now; act() = what a click does
+-- on() = is it active right now; act() = what a click does; ru = the Russian caption
 local BUTTONS = {
-  { grp = "FRAME" },
-  { label = "NLS: fill the screen", key = "n",
+  { grp = "FRAME", ru = "КАДР" },
+  { label = "NLS: fill the screen", ru = "NLS: во весь экран", key = "n",
     on  = function() return has_shader("nls%-") end,
     act = function() mp.commandv("script-binding", "nls-toggle") end },
-  { label = "more zoom", key = "Alt+n", small = true,
+  { label = "more zoom", ru = "больше зума", key = "Alt+n", small = true,
     act = function() mp.commandv("script-binding", "nls-more-zoom") end },
-  { label = "more stretch", key = "Alt+N", small = true,
+  { label = "more stretch", ru = "больше растяжки", key = "Alt+N", small = true,
     act = function() mp.commandv("script-binding", "nls-less-zoom") end },
 
-  { grp = "AGAINST HALOS" },
-  { label = "anti-bloom", key = "A", note = "peak 600",
+  { grp = "AGAINST HALOS", ru = "ПРОТИВ ОРЕОЛОВ" },
+  { label = "anti-bloom", ru = "анти-блуминг", key = "A", note = "peak 600", note_ru = "пик 600",
     on  = function() local p = mp.get_property("target-peak"); return p and p ~= "auto" end,
     act = function()
         local p = mp.get_property("target-peak")
         if p and p ~= "auto" then mp.commandv("apply-profile","hdr-antibloom","restore")
         else mp.commandv("apply-profile","hdr-antibloom") end
     end },
-  { label = "dark film in SDR", key = "S",
+  { label = "dark film in SDR", ru = "тёмное кино в SDR", key = "S",
     on  = function() return mp.get_property("target-trc") == "gamma2.2" end,
     act = function()
         if mp.get_property("target-trc") == "gamma2.2" then
             mp.commandv("apply-profile","sdr-dark-cinema","restore")
         else mp.commandv("apply-profile","sdr-dark-cinema") end
     end },
-  { label = "cycle peak cap", key = "k",
+  { label = "cycle peak cap", ru = "срез пика по кругу", key = "k",
     act = function() mp.commandv("cycle-values","profile","peak-1000","peak-600","peak-400") end },
 
-  { grp = "DEBAND" },
-  { label = "light",  key = "1", on = function() return deband_level()=="light"  end,
+  { grp = "DEBAND", ru = "ДЕБАНД" },
+  { label = "light", ru = "лёгкий", key = "1", on = function() return deband_level()=="light"  end,
     act = function() mp.commandv("apply-profile","deband-light") end },
-  { label = "medium", key = "2", on = function() return deband_level()=="medium" end,
+  { label = "medium", ru = "средний", key = "2", on = function() return deband_level()=="medium" end,
     act = function() mp.commandv("apply-profile","deband-medium") end },
-  { label = "strong", key = "3", on = function() return deband_level()=="strong" end,
+  { label = "strong", ru = "сильный", key = "3", on = function() return deband_level()=="strong" end,
     act = function() mp.commandv("apply-profile","deband-strong") end },
-  { label = "for HDR", key = "5", on = function() return deband_level()=="HDR" end,
+  { label = "for HDR", ru = "для HDR", key = "5", on = function() return deband_level()=="HDR" end,
     act = function() mp.commandv("apply-profile","deband-hdr") end },
-  { label = "off", key = "0", on = function() return deband_level()==nil end,
+  { label = "off", ru = "выключен", key = "0", on = function() return deband_level()==nil end,
     act = function() mp.set_property_bool("deband", false) end },
 
-  { grp = "NEURAL" },
-  { label = "RIFE: smoothness", key = "r", on = function() return cur_vpy()=="rife" end,
+  { grp = "NEURAL", ru = "НЕЙРОСЕТИ" },
+  { label = "RIFE: smoothness", ru = "RIFE: плавность", key = "r", on = function() return cur_vpy()=="rife" end,
     act = function() mp.commandv("script-binding","smart-rife") end },
-  { label = "anime upscale", key = "u", on = function() return cur_vpy()=="janai" end,
+  { label = "anime upscale", ru = "апскейл аниме", key = "u", on = function() return cur_vpy()=="janai" end,
     act = function() mp.commandv("script-binding","smart-upscale") end },
-  { label = "Envy: all in one", key = "e", on = function() return cur_vpy()=="envy" end,
+  { label = "Envy: all in one", ru = "Envy: всё сразу", key = "e", on = function() return cur_vpy()=="envy" end,
     act = function() mp.commandv("script-binding","smart-envy") end },
-  { label = "live-action upscale", key = "L", on = function() return cur_vpy()=="liveaction" end,
+  { label = "live-action upscale", ru = "апскейл кино", key = "L", on = function() return cur_vpy()=="liveaction" end,
     act = function() mp.commandv("script-binding","smart-liveaction") end },
-  { label = "upscale to 8K", key = "8", on = function() return cur_vpy()=="janai8k" end,
+  { label = "upscale to 8K", ru = "апскейл до 8K", key = "8", on = function() return cur_vpy()=="janai8k" end,
     act = function() mp.commandv("script-binding","smart-8k") end },
-
-  { grp = "DIAGNOSTICS" },
-  { label = "metrics console", key = "F1",
-    act = function() mp.commandv("script-binding","console-toggle") end },
-  { label = "mpv stats", key = "TAB",
-    act = function() mp.commandv("script-binding","stats/display-stats-toggle") end },
 }
 
--- ---------- rounded rectangle ----------
+if o.panel then
+    local add = {
+      { grp = "PANEL (manual)", ru = "ПАНЕЛЬ (вручную)" },
+      { label = "HDR", ru = "HDR", key = "Ctrl+h", note = "auto off", note_ru = "авто выкл",
+        on  = function() return mp.get_property("user-data/panel/hdr") == "on" end,
+        act = function() mp.commandv("script-message", "panel-hdr-toggle") end },
+      { label = "4K 120", key = "", small = true,
+        act = function() mp.commandv("script-message", "panel-res-4k120") end },
+      { label = "4K 60", key = "", small = true,
+        act = function() mp.commandv("script-message", "panel-res-4k60") end },
+      { label = "8K 60", key = "", small = true,
+        act = function() mp.commandv("script-message", "panel-res-8k60") end },
+      { label = "4K 165", key = "", small = true,
+        act = function() mp.commandv("script-message", "panel-res-4k165") end },
+    }
+    for _, b in ipairs(add) do BUTTONS[#BUTTONS + 1] = b end
+end
+
+-- the light package has no neural stack next to the player: its group would be five dead buttons
+if FE and not FE.has_neural() then
+    local keep, skip = {}, false
+    for _, b in ipairs(BUTTONS) do
+        if b.grp then skip = (b.grp == "NEURAL" or b.grp == "NEURAL NETWORKS" or (b.ru or ""):find("НЕЙРО") ~= nil) end
+        if not skip then keep[#keep + 1] = b end
+    end
+    BUTTONS = keep
+end
+
+do
+    local add = {
+      { grp = "PLAYER", ru = "ПЛЕЕР" },
+      { label = "open a file", ru = "открыть файл", key = "o",
+        act = function() mp.commandv("script-binding", "gui-toggle"); mp.commandv("script-message", "fe-open-file") end },
+      { label = "all keys", ru = "все клавиши", key = "F2",
+        act = function() mp.commandv("script-binding", "gui-toggle"); mp.commandv("script-binding", "help-toggle") end },
+    }
+    if HAS_Q then
+        add[#add + 1] = { label = "quality: fast", ru = "качество: быстро", key = "", small = true,
+            on = function() return quality_is("fast") end, act = function() quality_set("fast") end }
+        add[#add + 1] = { label = "quality: standard", ru = "качество: стандарт", key = "", small = true,
+            on = function() return quality_is("standard") end, act = function() quality_set("standard") end }
+        add[#add + 1] = { label = "quality: high", ru = "качество: высокое", key = "", small = true,
+            on = function() return quality_is("high") end, act = function() quality_set("high") end }
+    end
+    for _, b in ipairs(add) do BUTTONS[#BUTTONS + 1] = b end
+end
+
+-- the look of the music screen: three skins, remembered by music.lua
+local function skin_is(name)
+    local cur = mp.get_property_native("user-data/music/skin") or mp.get_property_native("user-data/music-skin")
+    return cur == name
+end
+for _, b in ipairs({
+  { grp = "LOOK OF THE MUSIC SCREEN", ru = "ОБЛИК ЭКРАНА МУЗЫКИ" },
+  { label = "ENVY-001: the device", ru = "ЭНВИ-001: прибор", key = "",
+    on = function() return skin_is("device") end, act = function() mp.commandv("script-message", "music-skin", "device") end },
+  { label = "AERO: glass and gel", ru = "АЭРО: стекло и гель", key = "",
+    on = function() return skin_is("aero") end, act = function() mp.commandv("script-message", "music-skin", "aero") end },
+  { label = "QUIET: almost nothing", ru = "ТИШИНА: почти ничего", key = "",
+    on = function() return skin_is("quiet") end, act = function() mp.commandv("script-message", "music-skin", "quiet") end },
+  { label = "TIER: megastructure", ru = "ЯРУС: мегаструктура", key = "",
+    on = function() return skin_is("tier") end, act = function() mp.commandv("script-message", "music-skin", "tier") end },
+}) do BUTTONS[#BUTTONS + 1] = b end
+
+for _, b in ipairs({
+  { grp = "MUSIC", ru = "МУЗЫКА" },
+  { label = "stage: full view", ru = "сцена: полный вид", key = "",
+    on  = function() return mp.get_property_native("user-data/music/stage/want") == true end,
+    act = function() mp.commandv("script-message", "music-stage", "toggle") end },
+  { label = "intro scan 10 s", ru = "обзор по 10 с", key = "",
+    on  = function() return mp.get_property_native("user-data/music/intro") == true end,
+    act = function() mp.commandv("script-binding", "music/music-intro") end },
+  { label = "A-B repeat", ru = "повтор A-B", key = "",
+    on  = function() return mp.get_property_number("ab-loop-a") ~= nil end,
+    act = function() mp.commandv("script-binding", "music/music-ab") end },
+  { label = "rescan library", ru = "обновить фонотеку", key = "", small = true,
+    act = function() mp.commandv("script-message", "music-rescan") end },
+  { grp = "DIAGNOSTICS", ru = "ДИАГНОСТИКА" },
+  { label = "metrics console", ru = "измеритель кадра", key = "F1",
+    act = function() mp.commandv("script-binding","console-toggle") end },
+  { label = "mpv stats", ru = "статистика mpv", key = "TAB",
+    act = function() mp.commandv("script-binding","stats/display-stats-toggle") end },
+}) do BUTTONS[#BUTTONS + 1] = b end
+
+-- ---------- drawing primitives ----------
 -- ⚠ Оплачено отладкой: assdraw МАСШТАБИРУЕТ координаты (на 2^(scale-1), по
 -- умолчанию это ×8). Писать "m x y l x y" руками через append нельзя — фигура
 -- схлопнется в угол экрана. Только через методы move_to / line_to /
--- bezier_curve, они умножают сами.
-local function rrect(a, x, y, w, h, r)
-    r = math.min(r, math.floor(w / 2), math.floor(h / 2))
-    local x2, y2 = x + w, y + h
-    a:move_to(x + r, y)
-    a:line_to(x2 - r, y)
-    a:bezier_curve(x2, y, x2, y, x2, y + r)
-    a:line_to(x2, y2 - r)
-    a:bezier_curve(x2, y2, x2, y2, x2 - r, y2)
-    a:line_to(x + r, y2)
-    a:bezier_curve(x, y2, x, y2, x, y2 - r)
-    a:line_to(x, y + r)
-    a:bezier_curve(x, y, x, y, x + r, y)
+-- round_rect_cw, они умножают сами.
+local function bgr(hex)
+    local r, g, b = hex:match("#(%x%x)(%x%x)(%x%x)")
+    return b .. g .. r
+end
+
+local function fill(hex, alpha) return ("\\1c&H%s&\\1a&H%02X&"):format(bgr(hex), alpha or 0) end
+
+local function mix_hex(h1, h2, t)
+    local function rgb(h) local r, g, b = h:match("#(%x%x)(%x%x)(%x%x)"); return tonumber(r, 16), tonumber(g, 16), tonumber(b, 16) end
+    local r1, g1, b1 = rgb(h1)
+    local r2, g2, b2 = rgb(h2)
+    return ("#%02X%02X%02X"):format(math.floor(r1 + (r2 - r1) * t + 0.5), math.floor(g1 + (g2 - g1) * t + 0.5),
+        math.floor(b1 + (b2 - b1) * t + 0.5))
+end
+
+local function rrect(a, x0, y0, x1, y1, r, hex, alpha, extra)
+    a:new_event()
+    a:append(("{\\an7\\pos(0,0)\\bord0\\shad0%s%s}"):format(fill(hex, alpha), extra or ""))
+    a:draw_start(); a:round_rect_cw(x0, y0, x1, y1, math.min(r, (x1 - x0) / 2, (y1 - y0) / 2)); a:draw_stop()
+end
+
+local function rframe(a, x0, y0, x1, y1, r, hex, alpha, width)
+    a:new_event()
+    a:append(("{\\an7\\pos(0,0)\\shad0\\bord%.1f\\1a&HFF&\\3c&H%s&\\3a&H%02X&}"):format(width, bgr(hex), alpha or 0))
+    a:draw_start(); a:round_rect_cw(x0, y0, x1, y1, math.min(r, (x1 - x0) / 2, (y1 - y0) / 2)); a:draw_stop()
+end
+
+-- vertical gradient in a rounded rectangle, built from bands (edges on whole pixels, or seams show)
+local function gradient(a, x0, y0, x1, y1, r, c_top, c_bot, a_top, a_bot, n)
+    r = math.min(r, (x1 - x0) / 2, (y1 - y0) / 2)
+    local function inset(y)
+        if y < y0 + r then local d = y0 + r - y; return r - math.sqrt(math.max(0, r * r - d * d))
+        elseif y > y1 - r then local d = y - (y1 - r); return r - math.sqrt(math.max(0, r * r - d * d)) end
+        return 0
+    end
+    local ys = {}
+    for k = 0, n do ys[#ys + 1] = y0 + (y1 - y0) * k / n end
+    if r > 2 then
+        local steps = math.max(3, math.min(8, math.floor(r / 2)))
+        for k = 1, steps - 1 do
+            local d = r * (1 - math.cos(k / steps * math.pi / 2))
+            ys[#ys + 1] = y0 + d; ys[#ys + 1] = y1 - d
+        end
+    end
+    table.sort(ys)
+    for k = 1, #ys - 1 do
+        local ya, yb = math.floor(ys[k] + 0.5), math.floor(ys[k + 1] + 0.5)
+        if yb > ya then
+            local t = math.max(0, math.min(1, ((ys[k] + ys[k + 1]) / 2 - y0) / (y1 - y0)))
+            local ia, ib = inset(ya), inset(yb)
+            a:new_event()
+            a:append(("{\\an7\\pos(0,0)\\bord0\\shad0%s}"):format(fill(mix_hex(c_top, c_bot, t), math.floor(a_top + (a_bot - a_top) * t + 0.5))))
+            a:draw_start()
+            a:move_to(x0 + ia, ya); a:line_to(x1 - ia, ya); a:line_to(x1 - ib, yb); a:line_to(x0 + ib, yb)
+            a:draw_stop()
+        end
+    end
+end
+
+local function text(a, x, y, an, font, weight, size, hex, str, alpha)
+    a:new_event()
+    a:append(("{\\an%d\\pos(%.1f,%.1f)\\bord0\\shad0\\q2\\fn%s\\b%d\\fs%.1f%s}"):format(an, x, y, font, weight, size, fill(hex, alpha or 0)))
+    a:append((str:gsub("\\", "\\\226\129\160"):gsub("{", "\\{")))
+end
+
+-- engraved: the dark cut and the lit lower edge under it
+local function engrave(a, x, y, an, font, weight, size, str, alpha, u)
+    text(a, x, y + u, an, font, weight, size, P.white, str, 0x70)
+    text(a, x, y, an, font, weight, size, P.ink, str, alpha or 0x10)
+end
+
+local function lamp(a, cx, cy, r, on)
+    if on then rrect(a, cx - r * 2, cy - r * 2, cx + r * 2, cy + r * 2, r * 2, P.amber, 0xA0, ("\\blur%.1f"):format(r * 0.9)) end
+    rrect(a, cx - r * 1.35, cy - r * 1.35, cx + r * 1.35, cy + r * 1.35, r * 1.35, P.ink, 0x50)
+    gradient(a, cx - r, cy - r, cx + r, cy + r, r, on and P.gold or P.lamp_off, on and P.amber or P.ink, 0, 0, 6)
+    rrect(a, cx - r * 0.55, cy - r * 0.7, cx + r * 0.2, cy - r * 0.15, r * 0.3, P.white, on and 0x50 or 0xB0)
+end
+
+-- brushed aluminium: a light-to-dark body and a few hundred hairlines across it
+local function brushed(a, x0, y0, x1, y1, r, u)
+    rrect(a, x0 + 2 * u, y0 + 10 * u, x1 + 2 * u, y1 + 14 * u, r, P.ink, 0x70, ("\\blur%.1f"):format(12 * u))
+    gradient(a, x0, y0, x1, y1, r, P.chrome, P.steel, 0, 0, 24)
+    for pass = 1, 2 do
+        a:new_event()
+        a:append(("{\\an7\\pos(0,0)\\bord0\\shad0%s}"):format(fill(pass == 1 and P.white or P.ink, pass == 1 and 0xD4 or 0xE2)))
+        a:draw_start()
+        local seed = pass * 7919
+        local y = y0 + r * 0.4
+        while y < y1 - r * 0.4 do
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            local step = (1 + seed % 4) * math.max(1, math.floor(u + 0.5))
+            local len = (x1 - x0) * (0.25 + (seed % 700) / 1000)
+            local xs = x0 + r * 0.5 + ((seed / 7) % 1000) / 1000 * math.max(1, (x1 - x0 - r - len))
+            a:rect_cw(xs, y, xs + len, y + math.max(1, math.floor(u + 0.5)))
+            y = y + step
+        end
+        a:draw_stop()
+    end
+    rframe(a, x0, y0, x1, y1, r, P.ink, 0x70, math.max(1, 1.2 * u))
+    a:new_event()
+    a:append(("{\\an7\\pos(0,0)\\bord0\\shad0%s\\clip(%d,%d,%d,%d)}"):format(fill(P.white, 0x50), math.floor(x0), math.floor(y0), math.ceil(x1), math.floor(y0 + 2.5 * u)))
+    a:draw_start(); a:round_rect_cw(x0, y0, x1, y1, r); a:draw_stop()
+end
+
+local function screw(a, cx, cy, r, u)
+    rrect(a, cx - r * 1.2, cy - r * 1.2, cx + r * 1.2, cy + r * 1.2, r * 1.2, P.ink, 0x70)
+    gradient(a, cx - r, cy - r, cx + r, cy + r, r, P.chrome, P.dark, 0, 0, 6)
+    rrect(a, cx - r * 0.75, cy - math.max(1, u), cx + r * 0.75, cy + math.max(1, u), u, P.ink, 0x30)
 end
 
 -- ---------- layout ----------
@@ -160,10 +379,11 @@ local function osd_size()
 end
 
 local function rescale(H)
-    local s = math.max(1, math.min(4, H / 1080))
+    local s = math.max(0.6, math.min(4, H / 1080))
     for k, v in pairs(BASE) do
         G[k] = (k == "cols") and v or math.floor(v * s + 0.5)
     end
+    G.u = s
 end
 
 local function layout()
@@ -174,7 +394,7 @@ local function layout()
         if b.grp then
             if col > 0 then y = y + G.bh + G.gap; col = 0 end
             y = y + G.title_h
-            items[#items+1] = { grp = b.grp, y = y - math.floor(G.title_h * 0.55) }
+            items[#items+1] = { grp = RU and b.ru or b.grp, y = y - math.floor(G.title_h * 0.50) }
         else
             items[#items+1] = { btn = b, x = col * (G.bw + G.gap), y = y, w = G.bw, h = G.bh }
             col = col + 1
@@ -183,7 +403,7 @@ local function layout()
     end
     if col > 0 then y = y + G.bh + G.gap end
     local pw = G.cols * G.bw + (G.cols - 1) * G.gap + G.pad * 2
-    local ph = y + G.pad
+    local ph = y + G.pad - G.gap
     return items, math.floor((W - pw) / 2), math.floor((H - ph) / 2), pw, ph, W, H
 end
 
@@ -202,68 +422,61 @@ local function draw()
     if not open then return end
     local items, ox, oy, pw, ph, W, H = layout()
     local a = assdraw.ass_new()
+    local u = G.u
 
-    -- panel: soft graphite, barely translucent, hairline warm border
-    a:new_event()
-    a:append(string.format("{\\an7\\pos(0,0)\\bord%d\\shad0\\1c&H%s&\\1a&H26&\\3c&H%s&\\3a&H50&}",
-        math.max(1, math.floor(G.radius / 5)), C.panel, C.border))
-    a:draw_start(); rrect(a, ox, oy, pw, ph, G.radius * 2); a:draw_stop()
-
-    -- title: clay wordmark + quiet hint
-    a:new_event()
-    a:append(string.format("{\\an1\\pos(%d,%d)\\fs%d\\b1\\bord0\\shad0\\1c&H%s&}",
-        ox + G.pad, oy + G.head - math.floor(G.fs * 0.4), G.fs, C.accent))
-    a:append("mpv")
-    a:new_event()
-    a:append(string.format("{\\an1\\pos(%d,%d)\\fs%d\\bord0\\shad0\\1c&H%s&}",
-        ox + G.pad + math.floor(G.fs * 2.6), oy + G.head - math.floor(G.fs * 0.4),
-        G.fs_grp, C.faint))
-    a:append("right-click or m to close")
+    -- the plate, its screws and the nameplate
+    brushed(a, ox, oy, ox + pw, oy + ph, G.radius * 1.6, u)
+    for _, c in ipairs({ { ox + 16 * u, oy + 16 * u }, { ox + pw - 16 * u, oy + 16 * u }, { ox + 16 * u, oy + ph - 16 * u }, { ox + pw - 16 * u, oy + ph - 16 * u } }) do
+        screw(a, c[1], c[2], 6 * u, u)
+    end
+    local nx0, ny0, nx1, ny1 = ox + G.pad, oy + 14 * u, ox + pw - G.pad, oy + G.head - 12 * u
+    rrect(a, nx0, ny0, nx1, ny1, 5 * u, P.plate, 0)
+    rframe(a, nx0, ny0, nx1, ny1, 5 * u, P.white, 0xA0, math.max(1, u))
+    lamp(a, nx0 + 20 * u, (ny0 + ny1) / 2, 6 * u, true)
+    text(a, nx0 + 40 * u, (ny0 + ny1) / 2, 4, F_HEAD, 400, G.fs, P.white, RU and "ЭНВИ-001   ·   ПУЛЬТ РЕЖИМОВ" or "ENVY-001   ·   MODE PANEL", 0x08)
+    text(a, nx1 - 16 * u, (ny0 + ny1) / 2, 6, F_TEXT, 400, G.fs_key + 2 * u, P.white,
+        RU and "правый клик или m: закрыть" or "right-click or m to close", 0x70)
 
     for _, it in ipairs(items) do
         if it.grp then
+            engrave(a, ox + G.pad, oy + it.y, 4, F_HEAD, 400, G.fs_grp, it.grp, 0x18, u)
+            local tw = (#it.grp:gsub("[\128-\191]", "")) * G.fs_grp * 0.78 + 14 * u
             a:new_event()
-            a:append(string.format("{\\an1\\pos(%d,%d)\\fs%d\\bord0\\shad0\\fsp%d\\1c&H%s&}",
-                ox + G.pad, oy + it.y, G.fs_grp, math.max(1, math.floor(G.fs_grp / 9)), C.dim))
-            a:append(it.grp)
+            a:append(("{\\an7\\pos(0,0)\\bord0\\shad0%s}"):format(fill(P.ink, 0x90)))
+            a:draw_start(); a:rect_cw(ox + G.pad + tw, oy + it.y, ox + pw - G.pad, oy + it.y + math.max(1, u)); a:draw_stop()
+            a:new_event()
+            a:append(("{\\an7\\pos(0,0)\\bord0\\shad0%s}"):format(fill(P.white, 0x70)))
+            a:draw_start(); a:rect_cw(ox + G.pad + tw, oy + it.y + math.max(1, u), ox + pw - G.pad, oy + it.y + 2 * math.max(1, u)); a:draw_stop()
         else
             local b = it.btn
             local x, y = ox + G.pad + it.x, oy + it.y
             local active = b.on and b.on() or false
             local hot = (hover == it)
+            local push = active and 1.5 * u or 0          -- a key that is on sits a little lower
 
-            -- plate
-            local fill = active and C.accent or (hot and C.hover or C.plate)
-            local alpha = active and "&H14&" or (hot and "&H1E&" or "&H32&")
-            a:new_event()
-            a:append(string.format("{\\an7\\pos(0,0)\\bord%d\\shad0\\1c&H%s&\\1a%s\\3c&H%s&\\3a&H%s&}",
-                hot and math.max(2, math.floor(G.radius / 3)) or 1,
-                fill, alpha, active and C.accent or C.border, hot and "40" or "70"))
-            a:draw_start(); rrect(a, x, y, it.w, it.h, G.radius); a:draw_stop()
+            -- the well, then the key
+            rrect(a, x - 2 * u, y - 2 * u, x + it.w + 2 * u, y + it.h + 3 * u, G.radius + 2 * u, P.ink, 0x40)
+            gradient(a, x, y + push, x + it.w, y + it.h + push, G.radius,
+                hot and P.white or (active and mix_hex(P.chrome, P.steel, 0.25) or P.chrome),
+                active and mix_hex(P.steel, P.dark, 0.35) or P.steel, 0, 0, 10)
+            gradient(a, x + 3 * u, y + 2 * u + push, x + it.w - 3 * u, y + it.h * 0.45 + push, G.radius * 0.7, P.white, P.white, 0x98, 0xF0, 3)
+            rframe(a, x, y + push, x + it.w, y + it.h + push, G.radius, P.ink, 0x80, math.max(1, 1.1 * u))
 
-            -- label
-            a:new_event()
-            a:append(string.format("{\\an4\\pos(%d,%d)\\fs%d\\bord0\\shad0\\1c&H%s&}",
-                x + math.floor(G.bh * 0.34), y + it.h / 2,
-                b.small and G.fs_small or G.fs,
-                active and C.on_text or C.text))
-            a:append(b.label)
-
-            -- optional note under the label (e.g. "peak 600")
-            if b.note and not b.small then
-                a:new_event()
-                a:append(string.format("{\\an4\\pos(%d,%d)\\fs%d\\bord0\\shad0\\1c&H%s&}",
-                    x + math.floor(G.bh * 0.34), y + it.h / 2 + math.floor(G.fs * 0.95),
-                    G.fs_key, active and C.on_text or C.faint))
-                a:append(b.note)
+            local tx = x + 16 * u
+            if b.on then
+                lamp(a, x + 18 * u, y + it.h / 2 + push, 6 * u, active)
+                tx = x + 36 * u
             end
-
-            -- key hint, right aligned
-            a:new_event()
-            a:append(string.format("{\\an6\\pos(%d,%d)\\fs%d\\bord0\\shad0\\1c&H%s&}",
-                x + it.w - math.floor(G.bh * 0.30), y + it.h / 2, G.fs_key,
-                active and C.on_text or C.faint))
-            a:append(b.key)
+            local lbl = RU and b.ru or b.label
+            local note = RU and b.note_ru or b.note
+            local ly = y + it.h / 2 + push - ((note and not b.small) and 7 * u or 0)
+            engrave(a, tx, ly, 4, F_TEXT, 700, b.small and G.fs_small or G.fs, lbl, hot and 0 or 0x18, u)
+            if note and not b.small then
+                engrave(a, tx, ly + G.fs * 0.86, 4, F_TEXT, 400, G.fs_key, note, 0x40, u)
+            end
+            if b.key and b.key ~= "" then
+                engrave(a, x + it.w - 12 * u, y + it.h / 2 + push, 6, F_HEAD, 400, G.fs_key, b.key, 0x48, u)
+            end
         end
     end
 
@@ -314,6 +527,9 @@ local function toggle()
         hover = nil
         mp.set_osd_ass(0, 0, "")
     end
+    local _, _, _, _, ph, _, H = layout()
+    mp.set_property_native("user-data/gui", { open = open, buttons = #BUTTONS, height = ph, osd_h = H, quality = QUALITY or "",
+                                              lang = RU and "ru" or "en" })
 end
 
 mp.add_key_binding(nil, "gui-toggle", toggle)
